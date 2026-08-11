@@ -50,9 +50,7 @@ Full column dictionaries, file list, and the 10-class vocabulary are in **[DATA_
 ├── configs/                  # keywords.json, custom_stopwords.txt, medical_terms_dict.txt
 ├── notebooks/                # exploratory notebook
 ├── docs/                     # pipeline_overview.md
-├── build_release.py          # regenerates everything in data/ from BC_datasets/
 ├── DATA_README.md            # data dictionary
-├── ZENODO_SYNC.md            # how to archive on Zenodo and obtain a DOI
 ├── LICENSE                   # MIT (code)
 └── requirements.txt
 ```
