@@ -2,9 +2,6 @@
 
 A curated Chinese breast-disease **consumer-health consultation text dataset**, built from the public, anonymized medical QA corpus **Huatuo-26M Lite** and labeled by **collaborative LLM annotation** (GLM-4, Llama-3, DeepSeek) with human-review calibration.
 
-> Companion paper: *Construction and Validation of a Breast Disease Consultation Text Dataset via LLM Collaborative Annotation* — a **Data Descriptor** submitted to *Scientific Data* (Nature).  
-> Permanent archive (with DOI): **Zenodo — *[DOI placeholder, assigned at deposition]*** → see [ZENODO_SYNC.md](./ZENODO_SYNC.md).
-
 ---
 
 ## Dataset at a glance
