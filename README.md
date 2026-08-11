@@ -76,6 +76,6 @@ Redistribution and derivative use permitted with attribution. If the upstream Hu
 
 ## Citation
 
-> Wang Y. (2026). *Construction and Validation of a Breast Disease Consultation Text Dataset via LLM Collaborative Annotation* [Data set]. Zenodo. https://doi.org/[DOI]
+> Wang Y. (2026). *Construction and Validation of a Breast Disease Consultation Text Dataset via LLM Collaborative Annotation* [Data set]. Zenodo. https://doi.org/10.5281/zenodo.21881600
 
 Please also cite the companion Data Descriptor and the Huatuo-26M Lite source corpus.
