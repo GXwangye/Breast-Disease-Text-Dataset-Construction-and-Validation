@@ -1,0 +1,257 @@
+# -*- coding: utf-8 -*-
+"""
+Step 5a: Scene classification using GLM4:9b via Ollama API
+10 mutually exclusive scene labels, 4-port polling, 8-thread concurrency
+
+Part of the breast disease text dataset construction pipeline.
+Source data: Huatuo26M-Lite medical QA dataset.
+
+Usage:
+    python 05a_llm_labeling_glm4.py [--data_dir DATA_DIR] [--output_dir OUTPUT_DIR]
+
+Note: Update BASE_DIR below or pass --data_dir to specify your data directory.
+"""
+
+import os
+import json
+import time
+import pandas as pd
+import itertools
+import requests
+import re
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from threading import Lock
+from datetime import datetime
+import warnings
+warnings.filterwarnings('ignore')
+
+# ==================== 配置 ====================
+MODEL_NAME = "glm4:9b"
+OUT_SUFFIX = "glm4_scene"
+
+# 四端口轮询
+OLLAMA_ENDPOINTS = [
+    "http://127.0.0.1:11434/api/generate",
+    "http://127.0.0.1:11435/api/generate",
+    "http://127.0.0.1:11436/api/generate",
+    "http://127.0.0.1:11437/api/generate",
+]
+
+INPUT_FILE = os.path.join(BASE_DIR, r"乳腺粗语料提取结果\train_questions_only.txt")
+OUTPUT_DIR = os.path.join(BASE_DIR, r"scene_classification")
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+CLUSTER_FILE = os.path.join(BASE_DIR, r"cluster_results_optimized\tables\cluster_assignments.csv")
+
+MAX_WORKERS = 8
+MAX_RETRIES = 3
+
+print("=" * 70)
+print("GLM4 场景分类标注（无兜底规则）")
+print("=" * 70)
+print(f"模型: {MODEL_NAME}")
+
+# ==================== 10个互斥场景标签 ====================
+SCENE_LABELS = [
+    "乳腺症状咨询",
+    "乳腺疾病诊断",
+    "乳腺治疗方案",
+    "乳腺检查解读",
+    "乳腺癌专项",
+    "哺乳期管理",
+    "乳腺术后随访",
+    "乳房外形/美容",
+    "非乳腺医疗问题",
+    "边界模糊"
+]
+
+# ==================== 提示词 ====================
+PROMPT = """你是医学标注专家。请判断患者咨询的类别，只输出类别名称。
+
+类别列表：
+- 乳腺症状咨询：描述乳房硬块、疼痛、溢液等症状，问正不正常
+- 乳腺疾病诊断：已有检查报告或诊断，问是不是某病
+- 乳腺治疗方案：问怎么治疗、要不要手术、用什么药
+- 乳腺检查解读：问B超、钼靶、穿刺报告结果什么意思
+- 乳腺癌专项：明确提到乳腺癌，咨询治疗、复查、预后
+- 哺乳期管理：哺乳期奶水不足、通乳、乳腺炎、断奶
+- 乳腺术后随访：乳腺手术后复查、恢复、注意事项
+- 乳房外形/美容：隆胸、下垂、大小、发育咨询
+- 非乳腺医疗问题：完全不涉及乳房/乳腺/哺乳
+- 边界模糊：无法明确归类
+
+患者问题：{text}
+类别："""
+
+def build_prompt(text):
+    return PROMPT.format(text=text[:300])
+
+# ==================== 读取数据 ====================
+print("\n[1] 读取数据...")
+
+indices = []
+texts = []
+
+with open(INPUT_FILE, 'r', encoding='utf-8') as f:
+    for line in f:
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split('\t', maxsplit=1)
+        if len(parts) == 2 and parts[0].isdigit():
+            indices.append(int(parts[0]))
+            texts.append(parts[1].strip())
+        else:
+            indices.append(len(indices) + 1)
+            texts.append(line)
+
+print(f"   加载 {len(texts):,} 条文本")
+
+# ==================== API调用（无兜底） ====================
+endpoint_cycle = itertools.cycle(OLLAMA_ENDPOINTS)
+lock = Lock()
+stats = {'total': 0, 'success': 0, 'failed': 0}
+
+def call_glm(text, retry=0):
+    url = next(endpoint_cycle)
+    payload = {
+        "model": MODEL_NAME,
+        "prompt": build_prompt(text),
+        "stream": False,
+        "options": {
+            "temperature": 0.0,
+            "num_predict": 40,
+            "top_p": 0.9,
+            "stop": ["<|im_end|>"]
+        }
+    }
+    
+    with lock:
+        stats['total'] += 1
+    
+    try:
+        r = requests.post(url, json=payload, timeout=120)
+        r.raise_for_status()
+        content = r.json().get('response', '').strip()
+        
+        if not content:
+            if retry < MAX_RETRIES:
+                time.sleep(2)
+                return call_glm(text, retry + 1)
+            return "边界模糊"
+        
+        content = content.strip('"').strip("'").strip()
+        
+        # 唯一匹配逻辑：只要输出包含某个标签名称，就采纳
+        for label in SCENE_LABELS:
+            if label in content:
+                with lock:
+                    stats['success'] += 1
+                return label
+        
+        # 如果输出不包含任何预定义标签，无论输出什么，都归为边界模糊
+        return "边界模糊"
+        
+    except Exception as e:
+        with lock:
+            stats['failed'] += 1
+        if retry < MAX_RETRIES:
+            time.sleep(2)
+            return call_glm(text, retry + 1)
+        return "边界模糊"
+
+# ==================== 测试 ====================
+print("\n[2] 测试标注...")
+test_texts = [
+    "乳房有硬块，不疼，需要做什么检查？",
+    "月经推迟十天，乳房胀痛",
+    "胸口闷痛，心脏检查正常",
+    "尖锐湿疣会复发吗？",
+    "新生儿黄疸怎么办？",
+    "乳腺增生需要吃药吗？",
+    "哺乳期奶水不够怎么办？",
+    "B超显示乳腺结节3类，严重吗？",
+    "乳腺癌术后多久复查？",
+]
+for t in test_texts:
+    label = call_glm(t)
+    print(f"  {t[:25]}... → {label}")
+
+# ==================== 批量标注 ====================
+print(f"\n[3] 标注 {len(texts):,} 条文本...")
+
+results = []
+label_counter = Counter()
+
+def process_item(idx, text):
+    label = call_glm(text)
+    return idx, text, label
+
+with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+    futures = [executor.submit(process_item, idx, text) for idx, text in zip(indices, texts)]
+    for future in as_completed(futures):
+        idx, text, label = future.result()
+        results.append({
+            'index': idx,
+            'text': text,
+            'scene': label
+        })
+        label_counter[label] += 1
+        if len(results) % 200 == 0:
+            print(f"   进度: {len(results)}/{len(texts)}")
+
+print(f"   标注完成: {len(results)} 条")
+
+# ==================== 保存 ====================
+print("\n[4] 保存结果...")
+
+df_scene = pd.DataFrame(results)
+df_scene = df_scene.sort_values('index').reset_index(drop=True)
+
+df_scene.to_csv(
+    os.path.join(OUTPUT_DIR, 'scene_labels_glm4_norule.csv'),
+    index=False, encoding='utf-8-sig'
+)
+print(f"   ? 场景标签: scene_labels_glm4_norule.csv")
+
+# ==================== 关联聚类 ====================
+print("\n[5] 关联聚类结果...")
+
+try:
+    df_cluster = pd.read_csv(CLUSTER_FILE, encoding='utf-8-sig')
+    df_merged = df_scene.merge(df_cluster, on='index', how='left')
+    df_merged.to_csv(
+        os.path.join(OUTPUT_DIR, 'scene_cluster_merged_glm4_norule.csv'),
+        index=False, encoding='utf-8-sig'
+    )
+    print(f"   ? 合并结果: scene_cluster_merged_glm4_norule.csv")
+except FileNotFoundError:
+    print(f"   ?? 聚类文件不存在: {CLUSTER_FILE}")
+
+# ==================== 统计 ====================
+print("\n" + "=" * 70)
+print("统计报告")
+print("=" * 70)
+
+print(f"\n总文本: {len(df_scene):,} 条")
+print(f"\n【场景分布】")
+for label, count in label_counter.most_common():
+    pct = count / len(df_scene) * 100
+    is_breast = "?" if label in SCENE_LABELS[:8] else "?"
+    print(f"   {is_breast} {label}: {count} 条 ({pct:.1f}%)")
+
+breast_labels = SCENE_LABELS[:8]
+breast_count = sum(df_scene['scene'].isin(breast_labels))
+print(f"\n乳腺相关（保留）: {breast_count} 条 ({breast_count/len(df_scene)*100:.1f}%)")
+print(f"非乳腺（剔除）: {len(df_scene) - breast_count} 条 ({(len(df_scene)-breast_count)/len(df_scene)*100:.1f}%)")
+
+print(f"\n【API统计】总请求: {stats['total']}, 成功: {stats['success']}, 失败: {stats['failed']}")
+
+print("\n" + "=" * 70)
+print("? GLM4 标注完成!")
+print("=" * 70)
+
+print("\n【标注样例】")
+for _, row in df_scene.head(15).iterrows():
+    print(f"  {row['index']}: {row['text'][:40]}... → {row['scene']}")
